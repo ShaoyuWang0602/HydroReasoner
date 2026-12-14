@@ -258,7 +258,8 @@ def parse_structured_steps(content_text: str) -> tuple[dict[int, str], list[str]
 def _match_phrase_value(text: str, phrase_map: dict[str, str], error_prefix: str) -> tuple[str, list[str]]:
     text = _canon(text)
     matched = [(phrase, value) for phrase, value in phrase_map.items() if phrase in text]
-    if len(matched) == 1:
+    # Several phrases may map to the same node (e.g. "属于自然水体" contains "自然水体"); count it once.
+    if len({value for _, value in matched}) == 1:
         return matched[0][1], []
     if len(matched) == 0:
         return "", [f"{error_prefix}:none"]
@@ -326,7 +327,7 @@ def _parse_evidence_node_with_soft_fallback(text: str, error_prefix: str) -> tup
     matched = [(phrase, value) for phrase, value in EVIDENCE_PHRASE_TO_NODE.items() if phrase in text]
     if not matched:
         return "", [f"{error_prefix}:none"], []
-    if len(matched) == 1:
+    if len({value for _, value in matched}) == 1:
         return matched[0][1], [], []
 
     values = [value for _, value in matched]
