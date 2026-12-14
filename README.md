@@ -19,9 +19,6 @@ results/
   HydroLevel-InD_per_image_predictions.csv   per-image predictions of the main models on HydroLevel-InD
 ```
 
-The Chinese prompts are the ones used in the experiments, and the parser matches their Chinese
-canonical phrases. The English files are translations provided for reference.
-
 ## Usage
 
 The parser depends only on the Python standard library.

@@ -70,6 +70,68 @@ LEVEL_PHRASE_TO_LEVEL = {
     "判断为4级": "4",
 }
 
+# English canonical phrases (prompts/system_prompt_en.txt). Matching is case-insensitive.
+SCENE_PHRASE_TO_SIGNAL.update({
+    "there is floodwater on the road": "road_floodwater_present",
+    "there is no floodwater on the road": "road_no_floodwater",
+    "only locally wet": "road_slight_wetness",
+    "it is a natural water body": "natural_water_body",
+    "it is not a natural water body": "not_natural_water_body",
+})
+
+REFERENCE_PHRASE_TO_NODE.update({
+    "the reference object is a pedestrian": "pedestrian",
+    "the reference object is a vehicle": "vehicle",
+    "the reference object is a curb": "curb",
+    "the reference object is an e-bike": "ebike",
+    "the reference object is a traffic cone": "traffic_cone",
+    "no reliable reference object": "no_reliable_reference",
+})
+
+EVIDENCE_PHRASE_TO_NODE.update({
+    "dry road surface": "dry_road_surface",
+    "slightly wet": "slight_wetness",
+    "water below the ankle": "water_below_ankle",
+    "water above the ankle and below mid-calf": "water_above_ankle_and_below_mid_calf",
+    "water near mid-calf": "water_near_mid_calf",
+    "water above mid-calf": "water_above_mid_calf",
+    "water below the vehicle chassis": "water_below_vehicle_chassis",
+    "water above the vehicle chassis and below half of the tire": "water_above_vehicle_chassis_and_below_half_tire",
+    "water near half of the tire": "water_near_half_tire",
+    "water above half of the tire": "water_above_half_tire",
+    "water below the top of the curb": "water_below_curb_top",
+    "water above the top of the curb": "water_above_curb_top",
+    "curb not submerged": "curb_no_submerged",
+    "curb fully submerged": "curb_fully_submerged",
+    "water below the e-bike footboard": "water_below_ebike_footboard",
+    "water above the e-bike footboard and below half of the wheel": "water_above_ebike_footboard_and_below_half_wheel",
+    "water above half of the e-bike wheel": "water_above_ebike_half_wheel",
+    "water below one third of the traffic cone": "water_below_one_third_cone",
+    "water between one third and two thirds of the traffic cone": "water_between_one_third_and_two_thirds_cone",
+    "water above two thirds of the traffic cone": "water_above_two_thirds_cone",
+    "natural water body": "natural_water_body",
+    "surface reflection": "surface_reflection",
+    "visible ripples": "visible_ripples",
+    "turbid water": "turbid_water_body",
+    "rapid flow": "strong_water_flow",
+    "surges": "standing_waves",
+})
+
+DEPTH_PHRASE_TO_NODE.update({
+    "inferred depth below 15 cm": "depth_lt_15cm",
+    "inferred depth 15 to 30 cm": "depth_15_30cm",
+    "inferred depth above 30 cm": "depth_gt_30cm",
+})
+
+LEVEL_PHRASE_TO_LEVEL.update({
+    "judged as level 1": "1",
+    "judged as level 2": "2",
+    "judged as level 3": "3",
+    "judged as level 4": "4",
+})
+
+LEVEL_FALLBACK_RE = re.compile(r"([1-4])\s*级|level\s*([1-4])", re.IGNORECASE)
+
 LOW_RISK_SURFACE_NODES = {
     "dry_road_surface",
     "slight_wetness",
@@ -135,6 +197,16 @@ def _normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+def _canon(text: str) -> str:
+    # Lower-case and collapse whitespace so English phrases match regardless of case and spacing.
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def _fallback_level(text: str) -> str:
+    match = LEVEL_FALLBACK_RE.search(text)
+    return (match.group(1) or match.group(2)) if match else ""
+
+
 def _extract_content_block(solution_str: str) -> str:
     assistant_content = solution_str.split("<|im_start|>assistant", 1)[-1]
     match = re.search(r"<think>\s*(.*?)\s*</think>", assistant_content, re.DOTALL)
@@ -143,7 +215,7 @@ def _extract_content_block(solution_str: str) -> str:
 
 def _extract_answer_level(solution_str: str) -> str:
     assistant_content = solution_str.split("<|im_start|>assistant", 1)[-1]
-    match = re.search(r"<answer>\s*([1-4])\s*级?\s*</answer>", assistant_content, re.DOTALL)
+    match = re.search(r"<answer>\s*(?:level\s*)?([1-4])\s*级?\s*</answer>", assistant_content, re.DOTALL | re.IGNORECASE)
     return match.group(1) if match else ""
 
 
@@ -184,6 +256,7 @@ def parse_structured_steps(content_text: str) -> tuple[dict[int, str], list[str]
 
 
 def _match_phrase_value(text: str, phrase_map: dict[str, str], error_prefix: str) -> tuple[str, list[str]]:
+    text = _canon(text)
     matched = [(phrase, value) for phrase, value in phrase_map.items() if phrase in text]
     if len(matched) == 1:
         return matched[0][1], []
@@ -194,6 +267,7 @@ def _match_phrase_value(text: str, phrase_map: dict[str, str], error_prefix: str
 
 def _parse_scene_signal(text: str) -> tuple[str, list[str]]:
     # "不属于自然水体" contains "属于自然水体"; match the negated phrase first and mask it.
+    text = _canon(text)
     matched = []
     if "不属于自然水体" in text:
         matched.append(("不属于自然水体", "not_natural_water_body"))
@@ -224,9 +298,9 @@ def _parse_scene_signal(text: str) -> tuple[str, list[str]]:
 def _parse_short_conclusion_step(step_text: str) -> tuple[str, list[str]]:
     level, errors = _match_phrase_value(step_text, LEVEL_PHRASE_TO_LEVEL, "short_conclusion_level")
     if not level:
-        fallback = re.search(r"([1-4])\s*级", step_text)
+        fallback = _fallback_level(step_text)
         if fallback:
-            level = fallback.group(1)
+            level = fallback
             errors = []
     if level and level != "1":
         errors.append("short_conclusion_level:not_level1")
@@ -238,9 +312,9 @@ def _parse_full_conclusion_step(step_text: str) -> tuple[str, str, list[str]]:
     depth_node, depth_errors = _match_phrase_value(step_text, DEPTH_PHRASE_TO_NODE, "conclusion_depth")
     level, level_errors = _match_phrase_value(step_text, LEVEL_PHRASE_TO_LEVEL, "conclusion_level")
     if not level:
-        fallback = re.search(r"([1-4])\s*级", step_text)
+        fallback = _fallback_level(step_text)
         if fallback:
-            level = fallback.group(1)
+            level = fallback
             level_errors = []
     errors.extend(depth_errors)
     errors.extend(level_errors)
@@ -248,6 +322,7 @@ def _parse_full_conclusion_step(step_text: str) -> tuple[str, str, list[str]]:
 
 
 def _parse_evidence_node_with_soft_fallback(text: str, error_prefix: str) -> tuple[str, list[str], list[str]]:
+    text = _canon(text)
     matched = [(phrase, value) for phrase, value in EVIDENCE_PHRASE_TO_NODE.items() if phrase in text]
     if not matched:
         return "", [f"{error_prefix}:none"], []
