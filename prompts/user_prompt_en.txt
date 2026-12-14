@@ -1,0 +1,1 @@
+<image>Judge the floodwater level in the image and output the reasoning process as required.
