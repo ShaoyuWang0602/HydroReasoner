@@ -19,6 +19,8 @@ REFERENCE_PHRASE_TO_NODE = {
     "参照物是行人": "pedestrian",
     "参照物是车辆": "vehicle",
     "参照物是路缘石": "curb",
+    "参照物是电动车": "ebike",
+    "参照物是交通锥": "traffic_cone",
     "无可靠参照物": "no_reliable_reference",
 }
 
@@ -38,8 +40,19 @@ EVIDENCE_PHRASE_TO_NODE = {
     "水位高于路缘石上沿": "water_above_curb_top",
     "路缘石未淹没": "curb_no_submerged",
     "路缘石完全淹没": "curb_fully_submerged",
+    "水位低于电动车踏板": "water_below_ebike_footboard",
+    "水位高于电动车踏板且低于车轮一半": "water_above_ebike_footboard_and_below_half_wheel",
+    "水位高于电动车车轮一半": "water_above_ebike_half_wheel",
+    "水位低于锥桶三分之一": "water_below_one_third_cone",
+    "水位在锥桶三分之一到三分之二之间": "water_between_one_third_and_two_thirds_cone",
+    "水位高于锥桶三分之二": "water_above_two_thirds_cone",
     "自然水体": "natural_water_body",
     "属于自然水体": "natural_water_body",
+    "水面反光": "surface_reflection",
+    "可见波纹": "visible_ripples",
+    "水体浑浊": "turbid_water_body",
+    "水流湍急": "strong_water_flow",
+    "出现浪涌": "standing_waves",
 }
 
 # Prompt phrase -> KG depth node
@@ -82,7 +95,25 @@ WATERLINE_RELATION_NODES = {
     "water_above_curb_top",
     "curb_no_submerged",
     "curb_fully_submerged",
+    "water_below_ebike_footboard",
+    "water_above_ebike_footboard_and_below_half_wheel",
+    "water_above_ebike_half_wheel",
+    "water_below_one_third_cone",
+    "water_between_one_third_and_two_thirds_cone",
+    "water_above_two_thirds_cone",
 }
+
+
+# Environmental cues used when no reliable reference is available -> admissible depth nodes.
+# Coarse cues map to two adjacent depth ranges.
+ENV_CUE_TO_DEPTHS = {
+    "surface_reflection": {"depth_lt_15cm"},
+    "visible_ripples": {"depth_lt_15cm", "depth_15_30cm"},
+    "turbid_water_body": {"depth_15_30cm", "depth_gt_30cm"},
+    "strong_water_flow": {"depth_gt_30cm"},
+    "standing_waves": {"depth_gt_30cm"},
+}
+ENV_CUE_NODES = set(ENV_CUE_TO_DEPTHS)
 
 
 @dataclass
@@ -106,7 +137,7 @@ def _normalize_text(text: str) -> str:
 
 def _extract_content_block(solution_str: str) -> str:
     assistant_content = solution_str.split("<|im_start|>assistant", 1)[-1]
-    match = re.search(r"<content>\s*(.*?)\s*</content>", assistant_content, re.DOTALL)
+    match = re.search(r"<think>\s*(.*?)\s*</think>", assistant_content, re.DOTALL)
     return match.group(1).strip() if match else ""
 
 
@@ -162,7 +193,12 @@ def _match_phrase_value(text: str, phrase_map: dict[str, str], error_prefix: str
 
 
 def _parse_scene_signal(text: str) -> tuple[str, list[str]]:
-    matched = [(phrase, value) for phrase, value in SCENE_PHRASE_TO_SIGNAL.items() if phrase in text]
+    # "不属于自然水体" contains "属于自然水体"; match the negated phrase first and mask it.
+    matched = []
+    if "不属于自然水体" in text:
+        matched.append(("不属于自然水体", "not_natural_water_body"))
+        text = text.replace("不属于自然水体", "")
+    matched += [(phrase, value) for phrase, value in SCENE_PHRASE_TO_SIGNAL.items() if phrase in text]
     if not matched:
         return "", ["scene_phrase:none"]
 
@@ -229,6 +265,10 @@ def _parse_evidence_node_with_soft_fallback(text: str, error_prefix: str) -> tup
     if len(surface_matches) == 1 and len(waterline_matches) == 0:
         return surface_matches[0], [], [f"{error_prefix}:single_surface_from_multiple"]
 
+    env_matches = [value for value in values if value in ENV_CUE_NODES]
+    if len(env_matches) == 1 and len(waterline_matches) == 0:
+        return env_matches[0], [], [f"{error_prefix}:single_env_cue_from_multiple"]
+
     return "", [f"{error_prefix}:multiple"], []
 
 
@@ -267,7 +307,12 @@ def build_candidate_triples(
         return triples
 
     if reference_node == "no_reliable_reference":
-        triples.append(("no_reliable_reference", "has_waterline_relation", "reliable_reference_missing"))
+        if evidence_node in ENV_CUE_NODES:
+            triples.append(("no_reliable_reference", "has_env_cue", evidence_node))
+            if depth_node in ENV_CUE_TO_DEPTHS[evidence_node]:
+                triples.append((evidence_node, "indicates", depth_node))
+        else:
+            triples.append(("no_reliable_reference", "has_waterline_relation", "reliable_reference_missing"))
         if evidence_node in SURFACE_STATE_NODES:
             triples.append(("road_surface", "has_surface_state", evidence_node))
 
